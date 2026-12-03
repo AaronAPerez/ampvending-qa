@@ -77,23 +77,34 @@ export class ContactPage {
    *
    * WHY: the site fades content in with framer-motion (opacity 0 -> 1, staggered).
    * Mid-fade, text is partly transparent, and axe measures that as a contrast failure.
-   * CI hit this in Firefox: different FAQ cards were flagged on each attempt, even
-   * though their final colors pass easily.
+   * CI hit this in Firefox and WebKit: different FAQ cards were flagged on each attempt
+   * (at ~18% opacity, contrast 1.5:1), even though their final colors pass easily.
    *
-   * HOW: framer-motion animates through inline `style="opacity: ..."`. Wait until no
-   * element in <main> sits between 0 and 1, and stays that way for 500 ms, which covers
-   * the gaps between staggered items. Elements still at 0 (not animated in yet) are
-   * ignored: axe skips invisible elements too. Tailwind opacity utilities are classes,
-   * not inline styles, so intentional design opacity doesn't block this.
+   * HOW: ask the browser which animations are still running. framer-motion 11 runs
+   * opacity fades as Web Animations (element.animate()), and the cards' `transition-all`
+   * class adds a short CSS transition when the fade ends. document.getAnimations()
+   * returns both. The inline `style.opacity` can't be used for this: it stays "0" for
+   * the whole fade and only jumps to "1" at the end. Checking it let axe run mid-fade.
+   *
+   * Wait until no finite animation is running, and that holds for 500 ms, which covers
+   * the delay before the fade starts and the gaps between staggered items. Infinite
+   * animations (spinners, pulses) never finish, so they're ignored. An inline opacity
+   * between 0 and 1 also counts as animating, for animations framer-motion drives from
+   * JavaScript (springs, onUpdate), which getAnimations() doesn't list.
    */
   async waitForAnimationsToSettle(): Promise<void> {
     await this.page.waitForFunction(
       () => {
-        const animating = Array.from(document.querySelectorAll<HTMLElement>('main *')).some((el) => {
+        const webAnimationRunning = document.getAnimations().some((animation) => {
+          if (animation.playState !== 'running' && !animation.pending) return false;
+          return animation.effect?.getComputedTiming().iterations !== Infinity;
+        });
+        const scriptAnimationRunning = Array.from(document.querySelectorAll<HTMLElement>('main *')).some((el) => {
           if (el.style.opacity === '') return false;
           const opacity = Number(el.style.opacity);
           return opacity > 0 && opacity < 1;
         });
+        const animating = webAnimationRunning || scriptAnimationRunning;
         const state = window as unknown as { __qaSettledAt?: number };
         if (animating) {
           state.__qaSettledAt = undefined;
